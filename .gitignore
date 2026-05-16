@@ -1,0 +1,9 @@
+msg.json
+.venv/
+__pycache__/
+*.pyc
+*.session
+*.session-journal
+settings.py
+m.txt
+m.py
