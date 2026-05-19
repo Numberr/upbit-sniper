@@ -91,7 +91,8 @@ async def set_leverage(session, symbol: str, product_type: str, margin_coin: str
     logger.info(f"Bitget - {symbol} - [LEVERAGE] Успешно установлено плечо:{data['data']}")
     return data
 
-async def get_ticker_price(session, symbol: str, product_type: str) -> float:
+async def get_ticker_price(session, symbol: str, product_type: str,) -> float:
+
     request_path = "/api/v2/mix/market/ticker"
     url = BASE_URL + request_path
     params = {"symbol": symbol, "productType": product_type}
@@ -187,3 +188,32 @@ async def streaming_prices():
                 logger.error(f'Ошибка при попытке собрать актуальные цены: {e}')
                 await asyncio.sleep(60)
                 continue
+
+async def get_position(session, symbol: str, product_type: str = "USDT-FUTURES", margin_coin: str = "USDT"):
+    request_path = "/api/v2/mix/position/single-position"
+    query = f"?symbol={symbol}&productType={product_type}&marginCoin={margin_coin}"
+
+    ts = get_timestamp_ms()
+    sign = sign_request(ts, "GET", request_path, "", query)
+    headers = get_headers(sign, ts)
+
+    url = BASE_URL + request_path + query
+    try:
+        async with session.get(url, headers=headers, timeout=ClientTimeout(total=2)) as response:
+            resp = await response.json()
+            if resp is None:
+                return None
+
+            if resp.get("code") != "00000":
+                logger.error(f"get_position error: {resp}")
+                return None
+
+            data = resp.get("data", [])
+            if not data:
+                return None
+
+            pos = data[0]
+            return pos  # pos — dict с полями: total, available, locked, openPriceAvg, markPrice и т.п.
+    except Exception as e:
+        logger.error(f"get_position error: {e}")
+        return None

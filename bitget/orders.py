@@ -230,3 +230,105 @@ async def place_sl_order(
                 # Последняя попытка с исключением
                 logger.error(f"{symbol} - SL неудачен после {MAX_SL_RETRIES} попыток: {e}")
                 raise
+
+async def place_trailing_close_long(
+    session,
+    symbol: str,
+    size: str,
+    price_place: int,
+    product_type: str,
+    margin_coin: str, 
+    percent_drop: float = RANGE_RATE,
+    trigger_type: str = "fill_price",
+    margin_mode: str = "isolated",
+    max_retries: int = MAX_TRAILING_RETRIES,
+):
+
+    request_path = "/api/v2/mix/order/place-plan-order"
+    url = BASE_URL + request_path
+
+    callback_ratio = float(percent_drop)
+
+    payload = {
+        "planType": "track_plan",
+        "symbol": symbol,
+        "productType": product_type,
+        "marginMode": margin_mode,
+        "marginCoin": margin_coin,
+        "size": str(size),
+        # "price": "",                         # для track_plan должно быть пусто
+        # "triggerPrice": trigger_price_str,   # ставим текущую цену -> активный немедленно
+        "triggerType": trigger_type,         # fill_price / mark_price
+        "orderType": "market",               # для track_plan обычно market
+        "side": "sell",                      # закрываем лонг
+        "tradeSide": "close",
+        "callbackRatio": str(callback_ratio),
+        "clientOid": f"trail_close_{random.randint(1,999999)}",
+        "reduceOnly": "yes",
+    }
+
+    for attempt in range(max_retries):
+        try:
+            current_price = await get_ticker_price(session=session, symbol=symbol, product_type=product_type)
+            if current_price is None:
+                logger.error(f"Bitget - {symbol} - не удалось получить текущую цену")
+                return None
+
+            fmt_price = "{:." + str(int(price_place)) + "f}"
+            # 1.1 - буфер жестко задан чтобы >= цена была
+            trigger_price_str = fmt_price.format(float(current_price * 1.1))
+            payload['triggerPrice'] = trigger_price_str
+
+            body = json.dumps(payload)
+            ts = get_timestamp_ms()
+            sign = sign_request(ts, "POST", request_path, body)
+            headers = get_headers(sign, ts)
+
+            logger.info(f"Bitget - {symbol} - ставим TRAILING CLOSE (sell) size={payload['size']} trigger={payload['triggerPrice']} callback={payload['callbackRatio']}% (try {attempt+1}/{max_retries})")
+            async with session.post(url, json=payload, headers=headers, timeout=ClientTimeout(total=6)) as resp:
+                data = await resp.json()
+                logger.debug(f"place-plan-order response: {data}; payload: {payload}")
+
+                if data is None or data.get("code") != "00000":
+                    msg = data.get("msg") if data else "no response"
+                    logger.warning(f"Bitget - {symbol} - place-plan-order returned error: {msg}")
+
+                    # # если API жалуется на triggerPrice, можно немного подвинуть его вниз и попробовать снова
+                    # if isinstance(msg, str) and ("Stop price for long" in msg or "mark price" in msg):
+                    #     # простая корректировка: уменьшить triggerPrice на 0.1% и попробовать снова
+                    #     try:
+                    #         new_trigger = float(trigger_price_str) * 1.01
+                    #         payload["triggerPrice"] = fmt_price.format(new_trigger)
+                    #         logger.info(f"{symbol} - скорректирован triggerPrice -> {payload['triggerPrice']}, повторная отправка")
+                    #         await asyncio.sleep(0.01)
+                    #         continue
+                    #     except Exception:
+                    #         logger.exception("Ошибка при попытке скорректировать triggerPrice")
+                    #         # fallthrough и возможный повтор
+                    if attempt < max_retries - 1:
+                        await asyncio.sleep(0.01)
+                        continue
+                    else:
+                        logger.error(f"Bitget - {symbol} - TRAILING CLOSE failed: {data}; payload: {payload}")
+                        return None
+                else:
+                    logger.success(f"Bitget - {symbol} - TRAILING CLOSE установлен: {data.get('data')}; payload: {payload}")
+                    # Возвращаем информацию о трейлинг стопе включая triggerPrice
+                    trailing_info = {
+                        'order_id': data.get('data', {}).get('orderId'),
+                        'client_oid': data.get('data', {}).get('clientOid'),
+                        'trigger_price': payload.get('triggerPrice'),
+                        'callback_ratio': payload.get('callbackRatio'),
+                        'size': payload.get('size')
+                    }
+                    return trailing_info
+
+        except Exception as e:
+            logger.exception(f"Bitget - {symbol} - исключение при установке TRAILING CLOSE: {e}")
+            if attempt < max_retries - 1:
+                await asyncio.sleep(0.05)
+                continue
+            else:
+                raise
+
+    return None

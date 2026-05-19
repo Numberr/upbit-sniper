@@ -153,27 +153,62 @@ async def manage_positions(symbols: List[str],
                         proposed = new_price * 0.99
                         if current_stop is None or proposed > current_stop:
                             new_stop_str = fmt_price.format(proposed)
-                            try:
-                                logger.info(
-                                    f"{sym} - Псевдо-Трейлинг SL: обновление до {new_stop_str} (цена={new_price})"
-                                )
-                                await place_sl_order(
-                                    session=session,
-                                    symbol=symbol,
-                                    product_type=product_type,
-                                    margin_coin=margin_coin,
-                                    stop_price=new_stop_str,
-                                    price_place=price_place,
-                                )
 
-                                current_stop = float(new_stop_str)
-                                logger.info(f"{sym} - Трейлинг SL обновлён до {new_stop_str} (цена={new_price})")
+                            logger.info(
+                                f"{sym} - Псевдо-Трейлинг SL: обновление до {new_stop_str} (цена={new_price})"
+                            )
+                            sl_data = await place_sl_order(
+                                session=session,
+                                symbol=symbol,
+                                product_type=product_type,
+                                margin_coin=margin_coin,
+                                stop_price=new_stop_str,
+                                price_place=price_place,
+                            )
 
-                            except Exception:
-                                logger.debug(f"{sym} - не удалось обновить трейлинг SL до {new_stop_str}")
+                            results.append({'sl_data': sl_data})
 
-                    except Exception:
-                        logger.debug(f"{sym} - ошибка при трейлинге SL")
+                            current_stop = float(new_stop_str)
+                            logger.info(f"{sym} - Трейлинг SL обновлён до {new_stop_str} (цена={new_price})")
+
+                    except Exception as e:
+                        logger.debug(f"{sym} - ошибка при трейлинге SL: {e}")
+            
+                try:
+                    position = await get_position(
+                        session=session,
+                        symbol=symbol,
+                        product_type=product_type,
+                        margin_coin=margin_coin
+                        )
+                    
+                    position_size = None
+
+                    if position and position.get("total") and float(position.get("total", 0)) > 0:
+                        position_size = position.get("total")             # строка, например "0.01"
+                        available = position.get("available")
+                        locked = position.get("locked")
+                        avg_price = position.get("openPriceAvg")
+                        logger.info(f"Bitget - {sym} - [TRAILING SL] Позиция найдена: total={position_size}, available={available}, locked={locked}, avg={avg_price}")
+
+                    if not position_size:
+                        logger.warning(
+                            f"{sym} - не удалось определить size для автоматического TRAILING CLOSE (передайте через close_size_map)."
+                        )
+                    else:
+                        triling_results = await place_trailing_close_long(
+                            session=session,
+                            symbol=symbol,
+                            size=position_size,
+                            price_place=price_place,
+                            product_type=product_type,
+                            margin_coin=margin_coin
+                            )
+                        if triling_results:
+                            results.append({'t_sl_data': triling_results})
+                        
+                except Exception as e:
+                    logger.error(f"Не удалось установить T-SL, ошибка: {e}")
             
             return results
                 
